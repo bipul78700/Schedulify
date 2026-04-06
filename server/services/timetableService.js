@@ -36,11 +36,142 @@ function getTeacherHoursPerDay(scheduleByTeacher, teacherId) {
   return byDay;
 }
 
+function slotHasAnyClass(usedRoom, classrooms, day, slotIdStr) {
+  return classrooms.some((room) => usedRoom.get(`${room._id.toString()}-${day}-${slotIdStr}`));
+}
+
+function pushPlannedEntry(
+  entries,
+  usedTeacher,
+  usedRoom,
+  scheduleByTeacher,
+  teacher,
+  subjectId,
+  room,
+  day,
+  slot,
+  classGroup
+) {
+  const tid = teacher._id.toString();
+  const slotId = slot._id.toString();
+  const keyT = `${tid}-${day}-${slotId}`;
+  const keyR = `${room._id.toString()}-${day}-${slotId}`;
+  usedTeacher.set(keyT, true);
+  usedRoom.set(keyR, true);
+  if (!scheduleByTeacher.has(tid)) scheduleByTeacher.set(tid, []);
+  scheduleByTeacher.get(tid).push({ day, timeSlotId: slot._id });
+  entries.push({
+    teacherId: teacher._id,
+    classroomId: room._id,
+    subjectId,
+    timeSlotId: slot._id,
+    day,
+    classGroup: classGroup || undefined,
+  });
+}
+
 /**
- * Auto-generate timetable: place each (teacher, subject) with 2 periods per week by default
+ * Place one lesson in (day, slot) if a teacher, one of their subjects, and a room are free.
+ */
+function tryPlaceOneInSlot(
+  teachers,
+  classrooms,
+  teacherAvailable,
+  usedTeacher,
+  usedRoom,
+  scheduleByTeacher,
+  entries,
+  classGroup,
+  subjectRotateByTeacher,
+  day,
+  slot
+) {
+  const slotId = slot._id.toString();
+
+  const candidates = teachers.filter((t) => {
+    const tid = t._id.toString();
+    const av = teacherAvailable.get(tid);
+    if (!av || !av.has(`${day}-${slotId}`)) return false;
+    if (!t.subjects?.length) return false;
+    if (usedTeacher.get(`${tid}-${day}-${slotId}`)) return false;
+    const hours = getTeacherHoursPerDay(scheduleByTeacher, t._id);
+    if (hours[day] >= (t.maxHoursPerDay || 6)) return false;
+    return true;
+  });
+
+  candidates.sort((a, b) => {
+    const ha = getTeacherHoursPerDay(scheduleByTeacher, a._id)[day];
+    const hb = getTeacherHoursPerDay(scheduleByTeacher, b._id)[day];
+    return ha - hb;
+  });
+
+  for (const teacher of candidates) {
+    const tid = teacher._id.toString();
+    const subjs = teacher.subjects;
+    const i = subjectRotateByTeacher.get(tid) || 0;
+    const subjectId = subjs[i % subjs.length]._id;
+    subjectRotateByTeacher.set(tid, i + 1);
+
+    for (const room of classrooms) {
+      const keyR = `${room._id.toString()}-${day}-${slotId}`;
+      if (usedRoom.get(keyR)) continue;
+      pushPlannedEntry(
+        entries,
+        usedTeacher,
+        usedRoom,
+        scheduleByTeacher,
+        teacher,
+        subjectId,
+        room,
+        day,
+        slot,
+        classGroup
+      );
+      return true;
+    }
+  }
+  return false;
+}
+
+function fillEmptyPeriodSlots(
+  teachers,
+  classrooms,
+  timeSlots,
+  teacherAvailable,
+  usedTeacher,
+  usedRoom,
+  scheduleByTeacher,
+  entries,
+  classGroup,
+  subjectRotateByTeacher
+) {
+  for (let day = 0; day < DAYS; day++) {
+    for (const slot of timeSlots) {
+      const slotId = slot._id.toString();
+      if (slotHasAnyClass(usedRoom, classrooms, day, slotId)) continue;
+      tryPlaceOneInSlot(
+        teachers,
+        classrooms,
+        teacherAvailable,
+        usedTeacher,
+        usedRoom,
+        scheduleByTeacher,
+        entries,
+        classGroup,
+        subjectRotateByTeacher,
+        day,
+        slot
+      );
+    }
+  }
+}
+
+/**
+ * Auto-generate timetable: place each (teacher, subject) with 2 periods per week by default.
+ * Optional fillAllPeriods: ensure every Mon–Fri time slot has at least one class when resources allow.
  */
 export async function generateTimetable(options = {}) {
-  const { clearExisting = true, periodsPerSubject = 2, classGroup = null } = options;
+  const { clearExisting = true, periodsPerSubject = 2, classGroup = null, fillAllPeriods = false } = options;
 
   if (clearExisting) {
     await Schedule.deleteMany({});
@@ -56,17 +187,45 @@ export async function generateTimetable(options = {}) {
   if (!classrooms.length) throw new Error('No classrooms defined.');
   if (!teachers.length) throw new Error('No teachers defined.');
 
-  const slotIds = timeSlots.map((s) => s._id.toString());
   const teacherAvailable = new Map(); // teacherId -> Set of "day-slotId"
   for (const t of teachers) {
     teacherAvailable.set(t._id.toString(), getTeacherAvailableSlots(t));
   }
 
   const usedTeacher = new Map(); // "teacherId-day-slotId" -> true
-  const usedRoom = new Map();   // "roomId-day-slotId" -> true
+  const usedRoom = new Map(); // "roomId-day-slotId" -> true
   const scheduleByTeacher = new Map(); // teacherId -> [ { day, timeSlotId } ]
 
+  if (!clearExisting) {
+    const existing = await Schedule.find({}).lean();
+    for (const e of existing) {
+      const tid = e.teacherId.toString();
+      const slotId = e.timeSlotId.toString();
+      const rid = e.classroomId.toString();
+      usedTeacher.set(`${tid}-${e.day}-${slotId}`, true);
+      usedRoom.set(`${rid}-${e.day}-${slotId}`, true);
+      if (!scheduleByTeacher.has(tid)) scheduleByTeacher.set(tid, []);
+      scheduleByTeacher.get(tid).push({ day: e.day, timeSlotId: e.timeSlotId });
+    }
+  }
+
   const entries = [];
+  const subjectRotateByTeacher = fillAllPeriods ? new Map() : null;
+
+  if (fillAllPeriods) {
+    fillEmptyPeriodSlots(
+      teachers,
+      classrooms,
+      timeSlots,
+      teacherAvailable,
+      usedTeacher,
+      usedRoom,
+      scheduleByTeacher,
+      entries,
+      classGroup,
+      subjectRotateByTeacher
+    );
+  }
 
   for (const teacher of teachers) {
     const tid = teacher._id.toString();
@@ -106,6 +265,8 @@ export async function generateTimetable(options = {}) {
           usedTeacher.set(keyT, true);
           usedRoom.set(`${roomFound._id.toString()}-${day}-${slotId}`, true);
           hoursPerDay[day] = (hoursPerDay[day] || 0) + 1;
+          if (!scheduleByTeacher.has(tid)) scheduleByTeacher.set(tid, []);
+          scheduleByTeacher.get(tid).push({ day, timeSlotId: slot._id });
 
           entries.push({
             teacherId: teacher._id,
@@ -120,6 +281,21 @@ export async function generateTimetable(options = {}) {
         }
       }
     }
+  }
+
+  if (fillAllPeriods) {
+    fillEmptyPeriodSlots(
+      teachers,
+      classrooms,
+      timeSlots,
+      teacherAvailable,
+      usedTeacher,
+      usedRoom,
+      scheduleByTeacher,
+      entries,
+      classGroup,
+      subjectRotateByTeacher
+    );
   }
 
   if (entries.length) {

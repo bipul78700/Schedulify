@@ -5,7 +5,11 @@ export default function TimetableGenerator() {
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
-  const [options, setOptions] = useState({ clearExisting: true, periodsPerSubject: 2 });
+  const [options, setOptions] = useState({
+    clearExisting: true,
+    periodsPerSubject: 2,
+    fillAllPeriods: true,
+  });
 
   const generate = async () => {
     setError('');
@@ -50,12 +54,27 @@ export default function TimetableGenerator() {
             onChange={(e) => setOptions({ ...options, periodsPerSubject: Number(e.target.value) })}
           />
         </div>
+        <div className="form-group">
+          <label style={{ display: 'flex', alignItems: 'flex-start', gap: '0.5rem' }}>
+            <input
+              type="checkbox"
+              checked={options.fillAllPeriods}
+              onChange={(e) => setOptions({ ...options, fillAllPeriods: e.target.checked })}
+            />
+            <span>
+              Put a subject in every period (Mon–Fri): each day and time slot gets at least one class when a
+              teacher, room, and availability allow it. Extra periods still follow &quot;Periods per subject&quot;
+              below.
+            </span>
+          </label>
+        </div>
         <button type="button" className="btn btn-primary" onClick={generate} disabled={loading}>
           {loading ? 'Generating...' : 'Generate Timetable'}
         </button>
       </div>
       <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem' }}>
-        Ensure teachers have subjects and availability set, and time slots/classrooms exist. Then use &quot;Schedule View&quot; to edit entries or export.
+        Teachers need availability for each day/slot they can teach, or empty periods cannot be filled. Use
+        &quot;Schedule View&quot; to edit entries or export.
       </p>
     </>
   );

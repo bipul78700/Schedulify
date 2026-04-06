@@ -198,6 +198,10 @@ input, select, textarea, button {
   overflow: hidden;
 }
 
+.table-wrap:has(.timetable-grid) {
+  overflow-x: auto;
+}
+
 table {
   width: 100%;
   border-collapse: collapse;
@@ -367,22 +371,25 @@ tr:hover td {
   color: var(--success);
 }
 
-/* Timetable grid */
+/* Timetable grid — must stay display:table; grid breaks thead/body column alignment */
 .timetable-grid {
-  display: grid;
-  gap: 0;
+  display: table;
+  width: 100%;
+  min-width: 700px;
+  table-layout: fixed;
+  border-collapse: collapse;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  overflow: auto;
 }
 
-.timetable-grid table {
-  min-width: 700px;
+.timetable-grid th:first-child,
+.timetable-grid td:first-child {
+  width: 9rem;
 }
 
 .timetable-cell {
-  min-width: 100px;
+  min-width: 0;
   min-height: 48px;
   padding: 0.5rem;
   font-size: 0.85rem;
